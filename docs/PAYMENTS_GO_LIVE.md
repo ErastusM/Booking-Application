@@ -181,7 +181,8 @@ It is offered only when all of these are true:
 
 1. `SUBSCRIPTION_BILLING_ENABLED=true` in `/app/.env.production` (default off;
    while off, every card route for plans answers 404 and nothing is charged).
-2. Plans are shown to businesses (admin console → Money → Subscriptions).
+2. Plans are shown to businesses (admin console → Money → Subscriptions), or
+   the business is a **test business** (section 6).
 3. Both terminals are set: `PAYGATE_ID` / `PAYGATE_PASSWORD`, and
    `PAYGATE_RECURRING_ID` / `PAYGATE_RECURRING_PASSWORD` (below).
 4. **PayVault is on for both terminals** at PayGate, and PayGate has
@@ -200,11 +201,11 @@ payment uses NON3DS), and deleting a card. PayGate's public test account
 without 3D Secure did not accept its documented password, so the first real
 monthly charge is checked live (step below).
 
-**First live check, before telling businesses:** one Bookplus-owned business
-on a trial ending soon adds a real card (smallest plan price), and the first
-monthly charge is watched in the API log and at map.paygate.co.za on the
-NON3DS terminal. If PayGate answers that the token is unknown on that
-terminal, the two terminals do not share the vault: switch
+**First live check, before telling businesses:** the test-business run in
+section 6 (a Bookplus-owned business pays its first month with a real card and
+its next month is charged at once on the NON3DS terminal), watched in the API
+log and at map.paygate.co.za. If PayGate answers that the token is unknown on
+that terminal, the two terminals do not share the vault: switch
 `SUBSCRIPTION_BILLING_ENABLED` off and ask PayGate to link them.
 
 ## 6. Test run
@@ -213,9 +214,28 @@ terminal, the two terminals do not share the vault: switch
    PayGate's documentation): a business starts its plan (approved card, then a
    declined one and "Try again"), a monthly charge goes through, a failed one
    is retried, the card is replaced, the plan is cancelled and kept.
-2. **Live, small**: one real business pays its first month and one monthly
-   charge with a real card; the payment is refunded at map.paygate.co.za and
-   seen on the card statement.
+2. **Live, small, with a test business** (plans stay hidden from everyone
+   else):
+   1. Put the NON3DS terminal on the server (section 7), set
+      `SUBSCRIPTION_BILLING_ENABLED=true` and reload the API. While plans are
+      hidden, the hourly billing job only touches test businesses: no other
+      business is reminded, paused or charged.
+   2. Admin console → Money → Subscriptions: on a business Bookplus owns,
+      **Make test business** (a director, with a reason). Only it sees
+      **Account → Your plan**.
+   3. **End trial now**, then sign in as that business and **Add card and
+      start plan** with a real card (terminal 1, 3D Secure). The card is saved.
+   4. **Charge next month now**: the saved card is charged straight away on
+      the NON3DS terminal, as the monthly payment would be. The message says
+      what PayGate answered. If PayGate says the card token is unknown, the two
+      terminals do not share the vault: switch `SUBSCRIPTION_BILLING_ENABLED`
+      off and ask PayGate to link them.
+   5. Refund both payments at map.paygate.co.za and see them on the card
+      statement; then cancel the plan (or **Keep free**) and **Stop testing**.
+
+   Every step is in the audit log (`subscription.test_start`,
+   `test_end_trial`, `test_charge_now`, `test_stop`). "Charge next month now"
+   brings the paid-up date forward to now, so use it only on a test business.
 
 Before launch: off-site backups running (`ops/backup/README.md`),
 `ALERT_WEBHOOK_URL` set so payment errors reach the team, and at least two

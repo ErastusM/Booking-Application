@@ -24,8 +24,9 @@ const reasonOf = (req) => String(req.body?.reason || '').trim().slice(0, 500);
 exports.mine = async (req, res) => {
     try {
         const settings = await pricing.getSettings();
-        if (!settings.subscriptions?.showToBusinesses) return res.json({ success: true, data: { visible: false } });
+        // Shown once plans are shown to businesses, or to a test business.
         const sub = await subs.forProvider(req.user);
+        if (!subs.visibleTo(settings, sub)) return res.json({ success: true, data: { visible: false } });
         const d = subs.describe(sub);
         const e = await billing.eligibility(sub);
         // What paying with a card would do now: start the plan (first), or pay
@@ -113,6 +114,44 @@ exports.move = (kind) => async (req, res) => {
         res.json({ success: true, data: r.subscription });
     } catch (err) {
         if (err?.name === 'CastError') return fail(res, 404, 'Business not found.');
+        fail(res, 500, 'Internal server error');
+    }
+};
+
+// Test businesses (docs/PAYMENTS_GO_LIVE.md, "Test run"): a director tests plan
+// payments live with one business while plans stay hidden from the rest.
+const TEST_ACTIONS = {
+    'test-on': { run: (id, o) => subs.setTestMode(id, true, o), action: 'subscription.test_start' },
+    'test-off': { run: (id, o) => subs.setTestMode(id, false, o), action: 'subscription.test_stop' },
+    'end-trial': { run: subs.endTrialNow, action: 'subscription.test_end_trial' },
+    'charge-now': { run: renewals.testChargeNow, action: 'subscription.test_charge_now' },
+};
+const TEST_ERRORS = {
+    already_test: 'This business is already a test business.',
+    still_paying: 'Its plan is still running. Keep it free (or cancel the plan) first, then stop testing.',
+    not_test: 'Only a test business can be tested. Make it a test business first.',
+    not_trialing: 'This test business is not on its free trial.',
+    not_chargeable: 'This test business has no monthly payment to take: it needs an active plan (not cancelling) or a payment that did not go through.',
+    billing_off: 'Plan payments are switched off for the API (SUBSCRIPTION_BILLING_ENABLED), or a PayGate terminal is not set.',
+    busy: 'A payment for this business is being taken right now. Try again in a few minutes.',
+};
+
+// POST /api/admin/finance/subscriptions/:id/test-on | test-off | end-trial | charge-now { reason } (director)
+exports.test = (kind) => async (req, res) => {
+    const reason = reasonOf(req);
+    if (!reason) return fail(res, 400, 'Give a reason; it goes in the audit log.');
+    const t = TEST_ACTIONS[kind];
+    try {
+        const r = await t.run(req.params.id, { by: req.user._id, note: reason });
+        if (!r.ok) {
+            if (r.code === 'not_found') return fail(res, 404, 'Business not found.');
+            return fail(res, 409, TEST_ERRORS[r.code] || 'Not possible.', r.code);
+        }
+        await recordFinance({ actor: req.user, action: t.action, provider: req.params.id, reason, details: r.result ? { result: r.result } : {} });
+        res.json({ success: true, data: r.subscription || { result: r.result } });
+    } catch (err) {
+        if (err?.name === 'CastError') return fail(res, 404, 'Business not found.');
+        logger.error({ err: err.message, kind }, 'Plan test action failed');
         fail(res, 500, 'Internal server error');
     }
 };
