@@ -79,6 +79,10 @@ export const makeServices = (API: AxiosInstance, accountType?: 'customer' | 'bus
         subscriptionTrial: (providerId: string, reason: string) => API.post(`/admin/finance/subscriptions/${providerId}/trial`, { reason }),
         subscriptionKeepFree: (providerId: string, reason: string) => API.post(`/admin/finance/subscriptions/${providerId}/keep-free`, { reason }),
         subscriptionVisibility: (show: boolean, reason: string) => API.put('/admin/finance/subscriptions/visibility', { show, reason }),
+        // Test businesses (testing plan payments live while plans are hidden):
+        // 'test-on' | 'test-off' | 'end-trial' | 'charge-now'.
+        subscriptionTest: (providerId: string, kind: 'test-on' | 'test-off' | 'end-trial' | 'charge-now', reason: string) =>
+            API.post(`/admin/finance/subscriptions/${providerId}/${kind}`, { reason }),
     },
 
     // A business owner's own Bookplus plan ({ visible: false } until shown to businesses).

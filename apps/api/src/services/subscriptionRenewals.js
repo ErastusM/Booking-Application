@@ -43,6 +43,7 @@ const User = require('../models/User');
 const VaultDeletion = require('../models/VaultDeletion');
 const paygate = require('./paygate');
 const subs = require('./subscriptions');
+const pricing = require('./pricing');
 const billing = require('./subscriptionBilling');
 const { subscriptionBillingEnabled } = require('../constants/features');
 const { recordFinance } = require('../utils/financeAudit');
@@ -88,8 +89,9 @@ const riseToldInTime = (sub) => sameTime(sub.priceNotice?.forPaidThrough, sub.pa
     && new Date(sub.priceNotice.sentAt).getTime() <= new Date(sub.paidThrough).getTime() - PRICE_NOTICE_DAYS * DAY;
 
 /** Tell owners whose next monthly payment is at a higher price, up to 31 days ahead. */
-const notifyPriceRises = async (now = new Date()) => {
+const notifyPriceRises = async (now = new Date(), scope = {}) => {
     const soon = await Subscription.find({
+        ...scope,
         status: 'active', cancelAtPeriodEnd: { $ne: true },
         paidThrough: { $gt: now, $lte: new Date(now.getTime() + PRICE_NOTICE_SEND_DAYS * DAY) },
     }).lean();
@@ -128,8 +130,9 @@ const nextChargeCents = (sub, now) => {
 };
 
 /** Remind owners 3 days before the saved card is charged for the next month. */
-const remindUpcomingCharges = async (now = new Date()) => {
+const remindUpcomingCharges = async (now = new Date(), scope = {}) => {
     const soon = await Subscription.find({
+        ...scope,
         status: 'active', cancelAtPeriodEnd: { $ne: true },
         paidThrough: { $gt: now, $lte: new Date(now.getTime() + CHARGE_REMINDER_DAYS * DAY) },
     }).lean();
@@ -289,8 +292,9 @@ const chargeOne = async (subId, now = new Date()) => {
 };
 
 /** Every plan whose month is up, or whose next try is due. */
-const chargeDue = async (now = new Date()) => {
+const chargeDue = async (now = new Date(), scope = {}) => {
     const due = await Subscription.find({
+        ...scope,
         $or: [
             { status: 'active', cancelAtPeriodEnd: { $ne: true }, paidThrough: { $lte: now } },
             { status: 'past_due', 'retry.nextAttemptAt': { $lte: now } },
@@ -314,8 +318,9 @@ const chargeDue = async (now = new Date()) => {
 const TRIAL_REMINDER_DAYS = [7, 1];
 
 /** Remind owners whose free trial ends within 7 days, then within 1 day. */
-const remindTrialsEnding = async (now = new Date()) => {
+const remindTrialsEnding = async (now = new Date(), scope = {}) => {
     const soon = await Subscription.find({
+        ...scope,
         status: 'trialing', trialEndsAt: { $gt: now, $lte: new Date(now.getTime() + TRIAL_REMINDER_DAYS[0] * DAY) },
     }).lean();
     let n = 0;
@@ -346,8 +351,8 @@ const remindTrialsEnding = async (now = new Date()) => {
 };
 
 /** Trials that ended with no month paid: online bookings paused until the first month is paid. */
-const pauseEndedTrials = async (now = new Date()) => {
-    const ended = await Subscription.find({ status: { $in: ['trialing', 'trial_ended'] }, trialEndsAt: { $lte: now }, pausedAt: null, paidMonths: { $in: [0, null] } }).select('_id provider').lean();
+const pauseEndedTrials = async (now = new Date(), scope = {}) => {
+    const ended = await Subscription.find({ ...scope, status: { $in: ['trialing', 'trial_ended'] }, trialEndsAt: { $lte: now }, pausedAt: null, paidMonths: { $in: [0, null] } }).select('_id provider').lean();
     let n = 0;
     for (const sub of ended) {
         const r = await Subscription.updateOne(
@@ -374,8 +379,8 @@ const pauseEndedTrials = async (now = new Date()) => {
 /* ───────────────────────── pausing, ending ───────────────────────── */
 
 /** Past due for the whole grace period (5 days): pause online bookings. */
-const pauseOverdue = async (now = new Date()) => {
-    const overdue = await Subscription.find({ status: 'past_due', 'retry.graceEndsAt': { $lte: now }, chargingAt: null }).select('_id provider').lean();
+const pauseOverdue = async (now = new Date(), scope = {}) => {
+    const overdue = await Subscription.find({ ...scope, status: 'past_due', 'retry.graceEndsAt': { $lte: now }, chargingAt: null }).select('_id provider').lean();
     let n = 0;
     for (const sub of overdue) {
         // Never while a payment for it could still be going through.
@@ -425,8 +430,8 @@ const endPlan = async (subId, { reason = 'plan_ended', actor = null, now = new D
 };
 
 /** Cancelled plans whose paid month is over. */
-const endCancelled = async (now = new Date()) => {
-    const done = await Subscription.find({ status: 'active', cancelAtPeriodEnd: true, paidThrough: { $lte: now } }).select('_id provider paidThrough').lean();
+const endCancelled = async (now = new Date(), scope = {}) => {
+    const done = await Subscription.find({ ...scope, status: 'active', cancelAtPeriodEnd: true, paidThrough: { $lte: now } }).select('_id provider paidThrough').lean();
     let n = 0;
     for (const sub of done) {
         if (await endPlan(sub._id, { reason: 'plan_ended', now, note: 'Cancelled by the owner; the paid month is over' })) {
@@ -562,19 +567,57 @@ const onAccountClosed = async (providerId, now = new Date()) => {
     }
 };
 
+/* ───────────── a test business: the next payment now ───────────── */
+
+/**
+ * Take a test business's next monthly payment now (a director's test of the
+ * saved-card charge on terminal 2): an active plan's paid month is brought
+ * forward to now, a past-due plan's next try is now, then the card is charged
+ * as the job would. Only for test businesses, never twice (chargeOne's claim).
+ * → { ok: true, result } | { ok: false, code }
+ */
+const testChargeNow = async (providerId, { by = null, note = '' } = {}, now = new Date()) => {
+    if (!subscriptionBillingEnabled() || !billing.cardsReady()) return { ok: false, code: 'billing_off' };
+    const sub = await Subscription.findOne({ provider: providerId }).lean();
+    if (!sub) return { ok: false, code: 'not_found' };
+    if (!sub.testMode) return { ok: false, code: 'not_test' };
+    let moved;
+    if (sub.status === 'active' && !sub.cancelAtPeriodEnd && sub.paidThrough) {
+        moved = await Subscription.updateOne(
+            { _id: sub._id, status: 'active', testMode: true, chargingAt: null, paidThrough: sub.paidThrough },
+            { $set: { paidThrough: new Date(Math.min(new Date(sub.paidThrough).getTime(), now.getTime())) }, $push: { history: { at: now, event: 'test_charge_now', by, note } } },
+        );
+    } else if (sub.status === 'past_due') {
+        moved = await Subscription.updateOne(
+            { _id: sub._id, status: 'past_due', testMode: true, chargingAt: null },
+            { $set: { 'retry.nextAttemptAt': now }, $push: { history: { at: now, event: 'test_charge_now', by, note } } },
+        );
+    } else {
+        return { ok: false, code: 'not_chargeable' };
+    }
+    if (!moved.modifiedCount) return { ok: false, code: 'busy' };
+    return { ok: true, result: await chargeOne(sub._id, now) };
+};
+
 /* ───────────────────────── the job ───────────────────────── */
 
-/** One pass: ends, charges, pauses, then the card deletion queue. */
+/**
+ * One pass: ends, charges, pauses, then the card deletion queue. While plans
+ * are hidden from businesses, it touches test businesses only (a live test with
+ * SUBSCRIPTION_BILLING_ENABLED on must not remind, pause or charge anyone else).
+ */
 const runBillingTick = async (now = new Date()) => {
     const out = { ended: 0, priceNotices: 0, chargeReminders: 0, charges: {}, paused: 0, trialReminders: 0, trialsEnded: 0, cardsDeleted: 0 };
     if (subscriptionBillingEnabled() && billing.cardsReady()) {
-        out.ended = await endCancelled(now);
-        out.priceNotices = await notifyPriceRises(now);
-        out.chargeReminders = await remindUpcomingCharges(now);
-        out.charges = await chargeDue(now);
-        out.paused = await pauseOverdue(now);
-        out.trialReminders = await remindTrialsEnding(now);
-        out.trialsEnded = await pauseEndedTrials(now);
+        const settings = await pricing.getSettings({ fresh: true });
+        const scope = settings.subscriptions?.showToBusinesses ? {} : { testMode: true };
+        out.ended = await endCancelled(now, scope);
+        out.priceNotices = await notifyPriceRises(now, scope);
+        out.chargeReminders = await remindUpcomingCharges(now, scope);
+        out.charges = await chargeDue(now, scope);
+        out.paused = await pauseOverdue(now, scope);
+        out.trialReminders = await remindTrialsEnding(now, scope);
+        out.trialsEnded = await pauseEndedTrials(now, scope);
     }
     out.cardsDeleted = await runVaultDeletions(now);
     return out;
@@ -594,5 +637,5 @@ const startRenewalJob = () => {
 
 module.exports = {
     PlanError, PRICE_NOTICE_DAYS, CHARGE_REMINDER_DAYS, notifyPriceRises, remindUpcomingCharges, chargeOne, chargeDue, pauseOverdue, remindTrialsEnding, pauseEndedTrials, endPlan, endCancelled, runVaultDeletions,
-    cancel, keep, onAccountClosed, runBillingTick, startRenewalJob,
+    cancel, keep, onAccountClosed, testChargeNow, runBillingTick, startRenewalJob,
 };

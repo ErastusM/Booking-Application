@@ -27,6 +27,10 @@ router.get('/subscriptions', finance, subs.list);
 router.put('/subscriptions/visibility', director, subs.setVisibility);
 router.post('/subscriptions/:id/trial', director, subs.move('trial'));
 router.post('/subscriptions/:id/keep-free', director, subs.move('keep-free'));
+router.post('/subscriptions/:id/test-on', director, subs.test('test-on'));
+router.post('/subscriptions/:id/test-off', director, subs.test('test-off'));
+router.post('/subscriptions/:id/end-trial', director, subs.test('end-trial'));
+router.post('/subscriptions/:id/charge-now', director, subs.test('charge-now'));
 
 // Who did what.
 router.get('/audit', finance, c.getAudit);

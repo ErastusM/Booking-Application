@@ -90,8 +90,12 @@ const describe = (sub, now = new Date()) => {
         unpaidMonths: ['past_due', 'paused'].includes(status) ? unpaidMonths(sub.paidThrough, now) : 0,
         // Clients cannot make new online bookings: unpaid month, trial ended unpaid, or no plan.
         onlineBookingsPaused: ['paused', 'trial_ended', 'cancelled'].includes(status) && !!sub.pausedAt,
+        testMode: !!sub.testMode,
     };
 };
+
+/** Plans are shown to this business: to every business, or to a test business. */
+const visibleTo = (settings, sub) => !!settings.subscriptions?.showToBusinesses || !!sub?.testMode;
 
 /** The business's subscription, created on first use. */
 const forProvider = async (provider, now = new Date()) => {
@@ -172,4 +176,40 @@ const keepFree = async (providerId, { by, note = '' } = {}, now = new Date()) =>
     return { ok: true, subscription: describe(await Subscription.findById(sub._id).lean(), now) };
 };
 
-module.exports = { startedAt, addMonth, unpaidMonths, describe, forProvider, listAll, startTrial, keepFree };
+/* ───────────── Test businesses (testing plan payments live) ───────────── */
+
+/** Make a business a test business, or stop. */
+const setTestMode = async (providerId, on, { by, note = '' } = {}, now = new Date()) => {
+    const provider = await User.findOne({ _id: providerId, role: 'provider' }).select('createdAt').lean();
+    if (!provider) return { ok: false, code: 'not_found' };
+    const sub = await forProvider(provider, now);
+    if (!!sub.testMode === on) return { ok: false, code: on ? 'already_test' : 'not_test' };
+    // While plans are hidden, the billing job only runs for test businesses: a
+    // plan still running would be left neither charged nor ended. End it first.
+    if (!on && !(await pricing.getSettings()).subscriptions?.showToBusinesses
+        && ((sub.status === 'active' && !sub.cancelAtPeriodEnd) || ['past_due', 'paused'].includes(sub.status))) {
+        return { ok: false, code: 'still_paying' };
+    }
+    await Subscription.updateOne({ _id: sub._id }, {
+        $set: { testMode: on },
+        $push: { history: { at: now, event: on ? 'test_started' : 'test_stopped', by, note } },
+    });
+    return { ok: true, subscription: describe(await Subscription.findById(sub._id).lean(), now) };
+};
+
+/** A test business's free trial ends now (to test the first payment and the pause). */
+const endTrialNow = async (providerId, { by, note = '' } = {}, now = new Date()) => {
+    const provider = await User.findOne({ _id: providerId, role: 'provider' }).select('createdAt').lean();
+    if (!provider) return { ok: false, code: 'not_found' };
+    const sub = await forProvider(provider, now);
+    if (!sub.testMode) return { ok: false, code: 'not_test' };
+    if (describe(sub, now).status !== 'trialing') return { ok: false, code: 'not_trialing' };
+    const done = await Subscription.updateOne({ _id: sub._id, status: 'trialing', testMode: true }, {
+        $set: { trialEndsAt: now },
+        $push: { history: { at: now, event: 'test_trial_ended', by, note } },
+    });
+    if (!done.modifiedCount) return { ok: false, code: 'not_trialing' };
+    return { ok: true, subscription: describe(await Subscription.findById(sub._id).lean(), now) };
+};
+
+module.exports = { startedAt, addMonth, unpaidMonths, describe, visibleTo, forProvider, listAll, startTrial, keepFree, setTestMode, endTrialNow };
