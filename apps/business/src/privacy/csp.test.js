@@ -57,6 +57,9 @@ for (const app of ['customer', 'business']) {
             }
             if (app === 'customer') expect(csp['frame-src']).toEqual(expect.arrayContaining(['https://maps.google.com']));
             if (app === 'business') expect(csp['script-src']).toContain('https://maps.googleapis.com');
+            // Plan payments: the browser posts the session to PayGate's hosted page
+            // (utils/payGateRedirect); without this the browser blocks it silently.
+            if (app === 'business') expect(csp['form-action']).toEqual(["'self'", 'https://secure.paygate.co.za']);
         });
     });
 }
