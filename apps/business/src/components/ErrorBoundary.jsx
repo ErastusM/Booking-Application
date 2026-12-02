@@ -1,6 +1,22 @@
 import React from 'react';
 import { reportError } from '../utils/errorReporter';
 
+// After a deploy, a tab opened before it still asks for the old build's page
+// files, which are gone: loading a page then fails ("Failed to fetch
+// dynamically imported module" and friends). Reloading picks up the new build.
+// Done once automatically; a second failure within a minute shows the screen.
+const STALE_BUILD = /dynamically imported module|Importing a module script failed|error loading dynamically imported module|Unable to preload CSS|ChunkLoadError|Loading chunk [\w-]+ failed/i;
+const RELOADED_AT = 'bp_stale_build_reload';
+export const isStaleBuildError = (error) => STALE_BUILD.test(String(error?.message || error || ''));
+export const reloadOnceForNewBuild = (win = window) => {
+    let last = 0;
+    try { last = Number(win.sessionStorage.getItem(RELOADED_AT)) || 0; } catch { /* private mode */ }
+    if (Date.now() - last < 60 * 1000) return false;
+    try { win.sessionStorage.setItem(RELOADED_AT, String(Date.now())); } catch { /* private mode */ }
+    win.location.reload();
+    return true;
+};
+
 // Catches render-time crashes anywhere below it so a single broken component
 // shows a friendly recovery screen instead of a blank white page — and reports
 // the error so we find out it happened. (Event-handler / async errors are caught
@@ -16,6 +32,8 @@ class ErrorBoundary extends React.Component {
     }
 
     componentDidCatch(error) {
+        // A page of the previous build: reload into the new one instead of an error screen.
+        if (isStaleBuildError(error) && reloadOnceForNewBuild()) return;
         reportError(error, 'render');
     }
 
