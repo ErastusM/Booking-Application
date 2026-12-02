@@ -235,6 +235,8 @@ const ACTION_LABELS = {
     'adjustment.execute': 'Adjusted a balance', 'adjustment.fail': 'Adjustment failed', 'payout.record': 'Recorded a payout',
     'roles.update': 'Changed money roles', 'security.mfa_enabled': 'Turned on two-step sign-in', 'security.mfa_reset': 'Reset two-step sign-in', 'security.admin_locked': 'Suspended an admin (server)', 'security.role_change': 'Changed an account\'s role',
     'subscription.trial_start': 'Started a business\'s free trial', 'subscription.keep_free': 'Kept a business free', 'subscription.visibility': 'Showed or hid plans for businesses',
+    'subscription.test_start': 'Made a business a test business', 'subscription.test_stop': 'Stopped testing with a business',
+    'subscription.test_end_trial': 'Ended a test business\'s free trial', 'subscription.test_charge_now': 'Took a test business\'s monthly payment now',
     'payment.sync': 'Asked PayGate about a payment', 'refund.retry': 'Sent a refund again', 'refund.retry_fail': 'Refund still not taken',
     'payout.prepare': 'Prepared a payout', 'payout.paid': 'Marked a payout paid', 'payout.failed': 'Payout returned by the bank',
     'payout.bank_file': 'Downloaded the payout bank file', 'dispute.open': 'Opened a case', 'dispute.evidence': 'Added evidence to a case',

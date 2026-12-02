@@ -584,3 +584,101 @@ describe('the owner\'s payments', () => {
         expect(JSON.stringify(res.body)).not.toContain(FIRST_VAULT);
     });
 });
+
+describe('test businesses: testing plan payments live while plans are hidden', () => {
+    const director = () => makeFinanceAdmin({ adminRoles: ['director'] });
+    const act = (boss, owner, kind, reason = 'Live test') => request(app)
+        .post(`/api/admin/finance/subscriptions/${owner._id}/${kind}`).set(authHeader(boss)).send({ reason });
+    const newBusiness = async () => {
+        await subs.startedAt(new Date(Date.now() - 1000));
+        const owner = await makeProvider();
+        await subs.forProvider(owner);
+        return owner;
+    };
+
+    it('only a test business sees its plan while plans are hidden; a director chooses it, with a reason, audited', async () => {
+        const other = await newBusiness();
+        const tester = await newBusiness();
+        const boss = await director();
+        expect(await me(tester)).toEqual({ visible: false });
+
+        expect((await act(boss, tester, 'test-on', '')).status).toBe(400);
+        const fin = await makeFinanceAdmin({ adminRoles: ['finance'] });
+        expect((await act(fin, tester, 'test-on')).status).toBe(403);
+        expect((await act(boss, tester, 'test-on')).body.data).toMatchObject({ testMode: true, status: 'trialing' });
+        expect((await act(boss, tester, 'test-on')).status).toBe(409);
+
+        expect(await me(tester)).toMatchObject({ visible: true, status: 'trialing', testMode: true });
+        expect(await me(other)).toEqual({ visible: false });
+        expect((await startCheckout(other)).status).toBe(404);
+        expect(await FinancialAuditLog.countDocuments({ action: 'subscription.test_start', reason: 'Live test' })).toBe(1);
+
+        await act(boss, tester, 'test-off').expect(200);
+        expect(await me(tester)).toEqual({ visible: false });
+    });
+
+    it('end the trial now, pay the first month, then take the next monthly payment now on terminal 2', async () => {
+        const owner = await newBusiness();
+        const boss = await director();
+        await act(boss, owner, 'test-on').expect(200);
+
+        const ended = (await act(boss, owner, 'end-trial').expect(200)).body.data;
+        expect(ended.status).toBe('trial_ended');
+        expect((await act(boss, owner, 'end-trial')).status).toBe(409);
+        expect(await me(owner)).toMatchObject({ status: 'trial_ended', canAddCard: true });
+
+        // The first month, with the card saved (terminal 1).
+        const { reference } = (await startCheckout(owner).expect(201)).body.data;
+        gw.setStatus(reference, 1);
+        await notify(gw.notifyBody(reference)).expect(200);
+        const paid = await sub(owner);
+        expect(paid).toMatchObject({ status: 'active', paidMonths: 1, vaultId: FIRST_VAULT });
+        expect(new Date(paid.paidThrough).getTime()).toBeGreaterThan(Date.now());
+
+        // The next month now, from the saved card (terminal 2), once.
+        const r = (await act(boss, owner, 'charge-now').expect(200)).body.data;
+        expect(r.result).toBe('charged');
+        const sent = gw.charges();
+        expect(sent).toHaveLength(1);
+        expect(sent[0].body).toContain(`<PayGateId>${RECURRING_ID}</PayGateId>`);
+        expect(sent[0].body).toContain(`<VaultId>${FIRST_VAULT}</VaultId>`);
+        const after = await sub(owner);
+        expect(after).toMatchObject({ status: 'active', paidMonths: 2 });
+        expect(new Date(after.paidThrough).getTime()).toBeGreaterThan(Date.now());
+        expect(await FinancialAuditLog.countDocuments({ action: 'subscription.test_charge_now' })).toBe(1);
+
+        // A plan still running is ended (kept free) before testing stops.
+        expect((await act(boss, owner, 'test-off')).body.code).toBe('still_paying');
+        await act(boss, owner, 'keep-free').expect(200);
+        await act(boss, owner, 'test-off').expect(200);
+        expect(after.history.map((h) => h.event)).toEqual(expect.arrayContaining(['test_started', 'test_trial_ended', 'test_charge_now']));
+    });
+
+    it('is only for test businesses, and only with plan payments switched on', async () => {
+        const { owner, boss } = await paidOwner();
+        expect((await act(boss, owner, 'charge-now')).body.code).toBe('not_test');
+        expect((await act(boss, owner, 'end-trial')).body.code).toBe('not_test');
+        await act(boss, owner, 'test-on').expect(200);
+        delete process.env.SUBSCRIPTION_BILLING_ENABLED;
+        expect((await act(boss, owner, 'charge-now')).body.code).toBe('billing_off');
+        expect(gw.charges()).toHaveLength(0);
+        expect((await act(boss, { _id: '0123456789abcdef01234567' }, 'test-on')).status).toBe(404);
+    });
+
+    it('with plan payments on and plans hidden, the hourly job leaves every other business alone', async () => {
+        const reminded = await newBusiness();
+        await Subscription.updateOne({ provider: reminded._id }, { $set: { trialEndsAt: new Date(Date.now() + DAY / 2) } });
+        const ended = await newBusiness();
+        await Subscription.updateOne({ provider: ended._id }, { $set: { trialEndsAt: new Date(Date.now() - 1000) } });
+        const tester = await newBusiness();
+        await act(await director(), tester, 'test-on').expect(200);
+        await Subscription.updateOne({ provider: tester._id }, { $set: { trialEndsAt: new Date(Date.now() - 1000) } });
+
+        const out = await renewals.runBillingTick(new Date());
+        expect(out).toMatchObject({ trialReminders: 0, trialsEnded: 1 });
+        expect((await sub(ended)).pausedAt).toBeNull();
+        expect(await providerBookingBlock(ended._id)).toBeNull();
+        expect((await sub(reminded)).trialReminders.d1SentAt).toBeNull();
+        expect(await providerBookingBlock(tester._id)).toMatchObject({ code: 'online_bookings_paused' });
+    });
+});

@@ -115,6 +115,11 @@ const subscriptionSchema = new mongoose.Schema({
     lastPriceCents: { type: Number, default: null },
     // Paid months so far (the introductory price applies while < introMonths).
     paidMonths: { type: Number, default: 0, min: 0 },
+    // A test business (a director's choice, for testing plan payments live):
+    // it sees its plan and can pay while plans are hidden from every other
+    // business, the billing job runs for it, and a director can end its trial
+    // or take its next monthly payment now.
+    testMode: { type: Boolean, default: false },
     history: { type: [historySchema], default: [] },
 }, { timestamps: true });
 

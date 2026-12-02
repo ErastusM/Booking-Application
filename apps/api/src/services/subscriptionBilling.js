@@ -102,7 +102,7 @@ const sameTime = (a, b) => (a ? new Date(a).getTime() : null) === (b ? new Date(
 const eligibility = async (sub, now = new Date()) => {
     if (!subscriptionBillingEnabled()) return { ok: false, reason: 'off' };
     const settings = await pricing.getSettings();
-    if (!settings.subscriptions?.showToBusinesses) return { ok: false, reason: 'hidden' };
+    if (!subs.visibleTo(settings, sub)) return { ok: false, reason: 'hidden' };
     if (!cardsReady()) return { ok: false, reason: 'unavailable' };
     const d = subs.describe(sub, now);
     if (!Number.isInteger(d.nextPriceCents) || d.nextPriceCents <= 0) return { ok: false, reason: d.status === 'exempt' ? 'not_billable' : 'no_price' };

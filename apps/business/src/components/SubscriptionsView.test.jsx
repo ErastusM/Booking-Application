@@ -26,8 +26,15 @@ beforeEach(() => {
         subscriptionTrial: vi.fn().mockResolvedValue({}),
         subscriptionKeepFree: vi.fn().mockResolvedValue({}),
         subscriptionVisibility: vi.fn().mockResolvedValue({}),
+        subscriptionTest: vi.fn().mockResolvedValue({ data: { data: {} } }),
     };
 });
+
+const TEST_ROW = {
+    provider: { _id: 'p3', name: 'Bookplus Test', email: 'test@bookplus.pro', createdAt: '2026-11-20T00:00:00Z' },
+    status: 'active', testMode: true, nextPriceCents: 7999, paidThrough: '2026-12-31T00:00:00Z', card: { brand: 'Visa', last4: '1111' },
+};
+const withRows = (rows) => svc.financeService.subscriptions.mockResolvedValue({ data: { data: { rows, counts: {}, showToBusinesses: false, cardsOn: true } } });
 
 describe('SubscriptionsView', () => {
     it('lists each business with its status and what it would pay', async () => {
@@ -90,5 +97,53 @@ describe('SubscriptionsView', () => {
         expect(late).toHaveTextContent('Next try 11 Jan 2027, paused on 17 Jan 2027 if unpaid');
         expect(hidden).toHaveTextContent('Paused: unpaid');
         expect(screen.getByTestId('plan-payments-flagged')).toHaveTextContent('2 plan payments need checking at PayGate');
+    });
+
+    it('a director makes a business a test business, with a reason and a confirmation', async () => {
+        vi.spyOn(window, 'confirm').mockReturnValue(true);
+        render(<SubscriptionsView isDirector onLocked={vi.fn()} />);
+        const [, trial] = await screen.findAllByTestId('subscription-row');
+        await userEvent.type(screen.getByLabelText(/Reason/), 'Live payment test');
+        await userEvent.click(within(trial).getByRole('button', { name: 'Make test business' }));
+        expect(window.confirm).toHaveBeenCalled();
+        expect(svc.financeService.subscriptionTest).toHaveBeenCalledWith('p2', 'test-on', 'Live payment test');
+        window.confirm.mockRestore();
+    });
+
+    it('a test business: marked, and "Charge next month now" says what PayGate answered', async () => {
+        withRows([TEST_ROW]);
+        svc.financeService.subscriptionTest.mockResolvedValue({ data: { data: { result: 'declined' } } });
+        vi.spyOn(window, 'confirm').mockReturnValue(true);
+        render(<SubscriptionsView isDirector onLocked={vi.fn()} />);
+        const [row] = await screen.findAllByTestId('subscription-row');
+        expect(row).toHaveTextContent('Test business');
+        expect(within(row).getByRole('button', { name: 'Stop testing' })).toBeInTheDocument();
+        expect(within(row).queryByRole('button', { name: 'End trial now' })).not.toBeInTheDocument();
+
+        await userEvent.type(screen.getByLabelText(/Reason/), 'Monthly charge test');
+        await userEvent.click(within(row).getByRole('button', { name: 'Charge next month now' }));
+        expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('N$79.99'));
+        expect(svc.financeService.subscriptionTest).toHaveBeenCalledWith('p3', 'charge-now', 'Monthly charge test');
+        expect(toast).toHaveBeenCalledWith(expect.stringMatching(/declined/), 'success');
+        window.confirm.mockRestore();
+    });
+
+    it('nothing is charged when the director says no', async () => {
+        withRows([TEST_ROW]);
+        vi.spyOn(window, 'confirm').mockReturnValue(false);
+        render(<SubscriptionsView isDirector onLocked={vi.fn()} />);
+        const [row] = await screen.findAllByTestId('subscription-row');
+        await userEvent.type(screen.getByLabelText(/Reason/), 'x');
+        await userEvent.click(within(row).getByRole('button', { name: 'Charge next month now' }));
+        expect(svc.financeService.subscriptionTest).not.toHaveBeenCalled();
+        window.confirm.mockRestore();
+    });
+
+    it('a test business on its trial can have the trial ended now', async () => {
+        withRows([{ ...TEST_ROW, status: 'trialing', trialDaysLeft: 50, card: null }]);
+        render(<SubscriptionsView isDirector onLocked={vi.fn()} />);
+        const [row] = await screen.findAllByTestId('subscription-row');
+        expect(within(row).getByRole('button', { name: 'End trial now' })).toBeInTheDocument();
+        expect(within(row).queryByRole('button', { name: 'Charge next month now' })).not.toBeInTheDocument();
     });
 });
