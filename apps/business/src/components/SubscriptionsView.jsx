@@ -59,9 +59,10 @@ const SubscriptionsView = ({ isDirector, onLocked }) => {
         if (ask && !(await confirm(ask))) return;
         setBusy(key);
         try {
-            // An action may return its own message (e.g. PayGate's answer).
+            // An action may return its own message (e.g. PayGate's answer);
+            // the others return the API response, which is not a message.
             const said = await call(reason.trim());
-            toast(said || done, 'success');
+            toast(typeof said === 'string' && said ? said : done, 'success');
             setReason('');
             await load();
         } catch (err) {
