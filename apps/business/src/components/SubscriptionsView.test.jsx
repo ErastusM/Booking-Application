@@ -19,14 +19,17 @@ const ROWS = [
     { provider: { _id: 'p2', name: 'New Cuts', email: 'new@x.na', createdAt: '2026-11-10T00:00:00Z' }, status: 'trialing', trialDaysLeft: 29, trialEndsAt: '2026-12-10T00:00:00Z', nextPriceCents: 6999 },
 ];
 
+const axiosRes = (data) => ({ data: { success: true, data }, status: 200, statusText: 'OK', headers: {}, config: {}, request: {} });
+
 beforeEach(() => {
     toast.mockReset();
     svc.financeService = {
         subscriptions: vi.fn().mockResolvedValue({ data: { data: { rows: ROWS, counts: { exempt: 1, trialing: 1 }, showToBusinesses: false, startedAt: '2026-11-11T00:00:00Z' } } }),
-        subscriptionTrial: vi.fn().mockResolvedValue({}),
-        subscriptionKeepFree: vi.fn().mockResolvedValue({}),
-        subscriptionVisibility: vi.fn().mockResolvedValue({}),
-        subscriptionTest: vi.fn().mockResolvedValue({ data: { data: {} } }),
+        // As axios answers: a response object, never a message.
+        subscriptionTrial: vi.fn().mockResolvedValue(axiosRes({ status: 'trialing' })),
+        subscriptionKeepFree: vi.fn().mockResolvedValue(axiosRes({ status: 'exempt' })),
+        subscriptionVisibility: vi.fn().mockResolvedValue(axiosRes({ showToBusinesses: true })),
+        subscriptionTest: vi.fn().mockResolvedValue(axiosRes({ status: 'trialing', testMode: true })),
     };
 });
 
@@ -57,10 +60,13 @@ describe('SubscriptionsView', () => {
         await userEvent.type(screen.getByLabelText(/Reason/), 'Pilot business');
         await userEvent.click(within(old).getByRole('button', { name: 'Start free trial' }));
         expect(svc.financeService.subscriptionTrial).toHaveBeenCalledWith('p1', 'Pilot business');
+        // The confirmation is text: the API response itself would crash the toast.
+        expect(toast).toHaveBeenLastCalledWith('Free trial started', 'success');
 
         await userEvent.type(screen.getByLabelText(/Reason/), 'Go');
         await userEvent.click(screen.getByRole('button', { name: 'Show to businesses' }));
         expect(svc.financeService.subscriptionVisibility).toHaveBeenCalledWith(true, 'Go');
+        expect(toast).toHaveBeenLastCalledWith('Shown to businesses', 'success');
     });
 
     it('finance without the director role sees no buttons', async () => {
@@ -107,6 +113,7 @@ describe('SubscriptionsView', () => {
         await userEvent.click(within(trial).getByRole('button', { name: 'Make test business' }));
         expect(window.confirm).toHaveBeenCalled();
         expect(svc.financeService.subscriptionTest).toHaveBeenCalledWith('p2', 'test-on', 'Live payment test');
+        expect(toast).toHaveBeenLastCalledWith('Now a test business', 'success');
         window.confirm.mockRestore();
     });
 
